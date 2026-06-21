@@ -1,0 +1,478 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <title>Wormate.io - Giga Map Multiplayer</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #030712; font-family: 'Segoe UI', Arial, sans-serif; user-select: none; color: #fff; }
+        canvas { display: block; background: #060b18; }
+        
+        #hud { position: absolute; top: 20px; left: 20px; display: flex; flex-direction: column; gap: 8px; z-index: 10; background: rgba(15, 23, 42, 0.85); padding: 15px 25px; border-radius: 12px; border: 1px solid #1e293b; pointer-events: none; }
+        .hud-text { font-size: 18px; font-weight: bold; font-family: monospace; }
+        #score-display { color: #00f2fe; }
+        #speed-display { color: #10b981; font-size: 13px; }
+
+        #lobby-menu { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: rgba(15, 23, 42, 0.95); display: flex; flex-direction: column; align-items: center; justify-content: center; z-index: 500; gap: 20px; }
+        #lobby-title { font-size: 45px; font-weight: bold; color: #00f2fe; letter-spacing: 2px; text-shadow: 0 0 15px rgba(0,242,254,0.4); font-family: serif; }
+        .outfit-section { display: flex; gap: 15px; background: rgba(30, 41, 59, 0.5); padding: 20px; border-radius: 12px; border: 1px solid #334155; }
+        .outfit-btn { padding: 10px 20px; background: #1e293b; border: 2px solid #475569; color: #fff; font-weight: bold; border-radius: 8px; cursor: pointer; transition: 0.2s; }
+        .outfit-btn.selected { border-color: #00f2fe; background: rgba(0,242,254,0.1); box-shadow: 0 0 10px #00f2fe; }
+        #start-btn { padding: 15px 50px; background: #10b981; border: none; color: #fff; font-size: 22px; font-weight: bold; border-radius: 30px; cursor: pointer; box-shadow: 0 0 20px rgba(16,185,129,0.4); transition: 0.2s; }
+        #start-btn:hover { transform: scale(1.05); background: #059669; }
+
+        #banner { display: none; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); background: rgba(10, 15, 30, 0.95); border: 2px solid #ef4444; padding: 35px 60px; border-radius: 16px; text-align: center; z-index: 100; box-shadow: 0 0 40px rgba(239, 68, 68, 0.3); }
+        #banner-title { font-size: 42px; font-weight: bold; color: #ef4444; margin-bottom: 10px; font-family: serif; }
+        #action-btn { padding: 12px 40px; background: #1e293b; border: 1px solid #00f2fe; color: #fff; cursor: pointer; font-size: 18px; border-radius: 8px; font-weight: bold; transition: 0.2s; }
+    </style>
+    
+    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-database.js"></script>
+</head>
+<body>
+
+<div id="lobby-menu">
+    <div id="lobby-title">WORMATE Stickman - BẢN ĐỒ KHỔNG LỒ 12000x12000</div>
+    <div style="color: #94a3b8; font-size: 14px;">MẶC ĐỒ VÀ TIẾN VÀO CHIẾN TRƯỜNG ĐA NGƯỜI CHƠI TRỰC TUYẾN:</div>
+    <div class="outfit-section">
+        <button class="outfit-btn selected" onclick="selectOutfit('none')">Không Mặc Đồ</button>
+        <button class="outfit-btn" onclick="selectOutfit('hat')">🤠 Nón Cowboy</button>
+        <button class="outfit-btn" onclick="selectOutfit('glasses')">🕶️ Kính Cyberpunk</button>
+        <button class="outfit-btn" onclick="selectOutfit('wings')">🕊️ Cánh Thiên Thần</button>
+    </div>
+    <button id="start-btn" onclick="startGame(true)">KẾT NỐI VÀO PHÒNG MULTIPLAYER</button>
+</div>
+
+<div id="hud">
+    <div class="hud-text" id="score-display">CÂN NẶNG: 0 kg</div>
+    <div class="hud-text" id="speed-display">TỐC ĐỘ: BÌNH THƯỜNG</div>
+</div>
+
+<div id="banner">
+    <div id="banner-title">YOU DIED</div>
+    <div id="banner-sub" style="margin-bottom: 20px; color: #94a3b8;">Xác của bạn được giữ lại trên map! Cân nặng đã reset!</div>
+    <button id="action-btn" onclick="respawnResetWeightButKeepFood()">HỒI SINH TRẬN MỚI</button>
+</div>
+
+<canvas id="gameCanvas"></canvas>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+
+    // 🗺️ KÍCH THƯỚC BẢN ĐỒ TO RA GẤP 9 LẦN CHUẨN ĐA NGƯỜI CHƠI KHÔNG GIAN RỘNG
+    const MAP_WIDTH = 12000;
+    const MAP_HEIGHT = 12000;
+
+    let w, h, isGameOver = false, inGame = false;
+    let snake = [];
+    let snakeColor = '#00f2fe';
+    let score = 0; 
+    let highScore = 0;
+    let wormWidth = 16;
+    let currentOutfit = 'none'; 
+    let playerId = "player_" + Math.floor(Math.random() * 100000);
+
+    let onlinePlayers = {}; 
+    let aiSnakes = [];
+    const MAX_AI = 15; // Tăng thêm số lượng quái AI rải rác vì bản đồ cực rộng
+
+    let mouse = { x: 0, y: 0 };
+    let camera = { x: 0, y: 0 };
+    let angle = 0;
+    let baseSpeed = 4;
+    let currentSpeed = 4;
+    let isBoosting = false;
+    let zoomFactor = 1.0; 
+
+    let foods = [];
+    let foodTypes = [
+        { name: "🍩", color: '#ff70a6', score: 2 },
+        { name: "🍰", color: '#ff9770', score: 3 },
+        { name: "🍬", color: '#ffd670', score: 1 },
+        { name: "👑", color: '#f1c40f', score: 50 } 
+    ];
+
+    let isGodMode = false;
+    let database = null;
+    let playerRef = null;
+
+    const firebaseConfig = {
+        apiKey: "YOUR_API_KEY",
+        authDomain: "YOUR_PROJECT.firebaseapp.com",
+        databaseURL: "https://YOUR_PROJECT-default-rtdb.firebaseio.com", 
+        projectId: "YOUR_PROJECT",
+        storageBucket: "YOUR_PROJECT.appspot.com",
+        messagingSenderId: "YOUR_SENDER_ID",
+        appId: "YOUR_APP_ID"
+    };
+    
+    try {
+        if(firebaseConfig.databaseURL.indexOf("YOUR_PROJECT") === -1) {
+            firebase.initializeApp(firebaseConfig);
+            database = firebase.database();
+        }
+    } catch(e) { console.log("Firebase Offline Cloud Engine Configured."); }
+
+    function resize() {
+        w = canvas.width = window.innerWidth;
+        h = canvas.height = window.innerHeight;
+    }
+
+    window.addEventListener("mousemove", (e) => { mouse.x = e.clientX; mouse.y = e.clientY; });
+    window.addEventListener("mousedown", (e) => { if (e.button === 0 && inGame && !isGameOver) isBoosting = true; });
+    window.addEventListener("mouseup", (e) => { if (e.button === 0) isBoosting = false; });
+
+    window.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && inGame && !isGameOver) {
+            e.preventDefault();
+            let cmd = prompt("BẢNG LỆNH ADMIN:\n- T [số] : Thay đổi cân nặng (Ví dụ: T 10000000)\n- bat tu : Bật/Tắt bất tử");
+            if (cmd) {
+                let cleanCmd = cmd.trim();
+                if (cleanCmd.toUpperCase().startsWith('T ')) {
+                    let value = parseInt(cleanCmd.substring(2));
+                    if (!isNaN(value) && value > 0) {
+                        score = value;
+                        growSnake(15); 
+                        recalculateWormWidth();
+                        showTemporaryBanner("👑 ADMIN LỆNH T: ĐẶT CÂN NẶNG THÀNH " + score + " KG!");
+                    }
+                } else if (cleanCmd.toLowerCase() === 'bat tu') {
+                    isGodMode = !isGodMode;
+                    showTemporaryBanner(isGodMode ? "👑 BAT TU: ON" : "👑 BAT TU: OFF");
+                }
+            }
+        }
+    });
+
+    function recalculateWormWidth() {
+        wormWidth = 16 + Math.pow(score, 0.42); 
+        zoomFactor = Math.max(0.04, 45 / (45 + Math.pow(score, 0.35)));
+    }
+
+    function selectOutfit(type) {
+        currentOutfit = type;
+        let btns = document.querySelectorAll('.outfit-btn');
+        btns.forEach(btn => btn.classList.remove('selected'));
+        if (event && event.target) event.target.classList.add('selected');
+    }
+
+    function backToLobby() {
+        if(playerRef) playerRef.remove();
+        document.getElementById('banner').style.display = 'none';
+        document.getElementById('hud').style.display = 'none';
+        document.getElementById('lobby-menu').style.display = 'flex';
+        inGame = false;
+        score = 0; 
+    }
+
+    function startGame(isFirstTime) {
+        document.getElementById('lobby-menu').style.display = 'none';
+        document.getElementById('hud').style.display = 'flex';
+        inGame = true; isGameOver = false;
+        score = 0; 
+
+        if (isFirstTime) {
+            foods = [];
+            // Bản đồ rộng hơn nên rải tới 1200 viên kẹo sặc sỡ cho bớt trống trải
+            for (let i = 0; i < 1200; i++) spawnFood();
+        }
+        
+        recalculateWormWidth();
+        
+        snake = [];
+        let startX = Math.random() * (MAP_WIDTH - 2000) + 1000;
+        let startY = Math.random() * (MAP_HEIGHT - 2000) + 1000;
+        for (let i = 0; i < 25; i++) snake.push({ x: startX, y: startY });
+
+        if (isFirstTime || aiSnakes.length === 0) {
+            aiSnakes = [];
+            for (let i = 0; i < MAX_AI; i++) spawnAISnake();
+        }
+
+        if (database) {
+            playerRef = database.ref("players/" + playerId);
+            database.ref("players").on("value", (snapshot) => { onlinePlayers = snapshot.val() || {}; });
+            playerRef.onDisconnect().remove();
+        }
+        loop();
+    }
+
+    function respawnResetWeightButKeepFood() {
+        document.getElementById('banner').style.display = 'none';
+        isGameOver = false;
+        startGame(false);
+    }
+
+    function spawnFood() {
+        let isMega = Math.random() > 0.96; 
+        let type = isMega ? foodTypes[3] : foodTypes[Math.floor(Math.random() * 3)];
+        foods.push({
+            x: Math.random() * MAP_WIDTH, y: Math.random() * MAP_HEIGHT,
+            color: type.color, name: type.name, score: type.score,
+            radius: isMega ? 28 : 12, isSuper: isMega, multiplierLabel: ""
+        });
+    }
+
+    function spawnMultipliedDeadFood(x, z, originalWidth) {
+        let roll = Math.random();
+        let foodItem = { name: "🍩", color: '#ff70a6', score: 2, label: "" };
+        if (roll > 0.96) { foodItem = { name: "📦", color: '#f1c40f', score: 1000, label: "x1000" }; } 
+        else if (roll > 0.85) { foodItem = { name: "🎂", color: '#ec4899', score: 100, label: "x100" }; }
+        else if (roll > 0.60) { foodItem = { name: "🥯", color: '#38bdf8', score: 10, label: "x10" }; }
+        else if (roll > 0.30) { foodItem = { name: "🍪", color: '#f97316', score: 5, label: "x5" }; }
+
+        foods.push({
+            x: x + (Math.random() * 60 - 30), y: z + (Math.random() * 60 - 30),
+            color: foodItem.color, name: foodItem.name, score: foodItem.score,
+            radius: Math.max(14, originalWidth * 0.25), isSuper: foodItem.score >= 100, multiplierLabel: foodItem.label
+        });
+    }
+
+    function spawnAISnake() {
+        let aiX = Math.random() * MAP_WIDTH; let aiY = Math.random() * MAP_HEIGHT;
+        let aiSegments = []; let len = 25 + Math.floor(Math.random() * 20);
+        for(let j=0; j<len; j++) aiSegments.push({ x: aiX, y: aiY });
+        
+        let colors = ['#f43f5e', '#a855f7', '#10b981', '#fbbf24', '#f97316', '#e11d48', '#2563eb'];
+        let aiWeightRoll = Math.random();
+        let aiWeight = 50; 
+        let aiTitle = "Rắn AI Kẹo";
+
+        if (aiWeightRoll > 0.90) {
+            aiWeight = 100000; 
+            aiTitle = "👑 THẦN XÀ 100 TẤN";
+        } else if (aiWeightRoll > 0.70) {
+            aiWeight = 10000;  
+            aiTitle = "👹 CỰ XÀ 10 TẤN";
+        }
+
+        let calculatedWidth = 16 + Math.pow(aiWeight, 0.42);
+
+        aiSnakes.push({
+            segments: aiSegments, color: colors[Math.floor(Math.random() * colors.length)], outfit: 'none',
+            angle: Math.random() * Math.PI * 2, speed: 2.8, 
+            width: calculatedWidth, weightScore: aiWeight, nameTag: aiTitle, aiTimer: 0
+        });
+    }
+
+    function growSnake(amount) {
+        let tail = snake[snake.length - 1];
+        let num = Math.min(amount, 40); 
+        for (let i = 0; i < num; i++) snake.push({ x: tail.x, y: tail.y });
+        recalculateWormWidth();
+    }
+
+    function updateLogic() {
+        if (isGameOver || !inGame) return;
+
+        let head = snake[0];
+        let targetX = head.x + (mouse.x - w / 2) / zoomFactor;
+        let targetY = head.y + (mouse.y - h / 2) / zoomFactor;
+        angle = Math.atan2(targetY - head.y, targetX - head.x);
+
+        if (isBoosting && score > 8) {
+            currentSpeed = baseSpeed * 1.8; score -= Math.max(0.05, score * 0.0001); 
+            recalculateWormWidth();
+            if (Math.random() > 0.88) {
+                let tail = snake[snake.length - 1];
+                foods.push({ x: tail.x, y: tail.y, color: '#fff', name: '🍬', score: 1, radius: 10, isSuper: false, multiplierLabel: "" });
+            }
+        } else { currentSpeed = baseSpeed; }
+
+        let nextX = head.x + Math.cos(angle) * currentSpeed;
+        let nextY = head.y + Math.sin(angle) * currentSpeed;
+
+        if (nextX < 0 || nextX > MAP_WIDTH || nextY < 0 || nextY > MAP_HEIGHT) {
+            if (!isGodMode) { 
+                snake.forEach(seg => spawnMultipliedDeadFood(seg.x, seg.y, wormWidth));
+                triggerGameOver(); return; 
+            }
+        }
+
+        for (let i = snake.length - 1; i > 0; i--) {
+            snake[i].x += (snake[i-1].x - snake[i].x) * 0.45;
+            snake[i].y += (snake[i-1].y - snake[i].y) * 0.45;
+        }
+        head.x = nextX; head.y = nextY;
+
+        if (playerRef) {
+            playerRef.set({
+                id: playerId, segments: snake, color: snakeColor, outfit: currentOutfit,
+                angle: angle, width: wormWidth, score: score
+            });
+        }
+
+        // VÒNG LẶP CHECK VA CHẠM ĐA NGƯỜI CHƠI QUA CLOUD INTERNET
+        Object.keys(onlinePlayers).forEach((id) => {
+            if (id === playerId) return;
+            let p = onlinePlayers[id]; if (!p.segments) return;
+            
+            if(!isGodMode) {
+                for(let k=0; k<p.segments.length; k++) {
+                    let d = Math.sqrt((head.x - p.segments[k].x)**2 + (head.y - p.segments[k].y)**2);
+                    if(d < (wormWidth + p.width) * 0.5) {
+                        snake.forEach(seg => spawnMultipliedDeadFood(seg.x, seg.y, wormWidth));
+                        triggerGameOver(); return;
+                    }
+                }
+            }
+        });
+
+        // Vòng lặp quái AI
+        for (let a = aiSnakes.length - 1; a >= 0; a--) {
+            let ai = aiSnakes[a]; ai.aiTimer--; let aiHead = ai.segments[0];
+            if(ai.aiTimer <= 0) {
+                let closestFood = foods[0]; let minDist = 99999;
+                foods.forEach(f => {
+                    let d = Math.sqrt((aiHead.x-f.x)**2 + (aiHead.y-f.y)**2);
+                    if(d < minDist) { minDist = d; closestFood = f; }
+                });
+                ai.angle = Math.atan2(closestFood.y - aiHead.y, closestFood.x - aiHead.x);
+                ai.aiTimer = 40 + Math.floor(Math.random() * 50);
+            }
+            aiHead.x += Math.cos(ai.angle) * ai.speed; aiHead.y += Math.sin(ai.angle) * ai.speed;
+
+            for (let j = ai.segments.length - 1; j > 0; j--) {
+                ai.segments[j].x += (ai.segments[j-1].x - ai.segments[j].x) * 0.45;
+                ai.segments[j].y += (ai.segments[j-1].y - ai.segments[j].y) * 0.45;
+            }
+
+            for (let k = 1; k < snake.length; k++) {
+                let d = Math.sqrt((aiHead.x - snake[k].x)**2 + (aiHead.y - snake[k].y)**2);
+                if (d < (wormWidth + ai.width) * 0.5) {
+                    ai.segments.forEach(seg => spawnMultipliedDeadFood(seg.x, seg.y, ai.width));
+                    aiSnakes.splice(a, 1); spawnAISnake();
+                    showTemporaryBanner("💥 ĐÃ DIỆT ĐƯỢC THÂN RẮN AI!"); break;
+                }
+            }
+            if (aiSnakes[a] === undefined) continue;
+
+            if(!isGodMode) {
+                for (let k = 0; k < ai.segments.length; k++) {
+                    let d = Math.sqrt((head.x - ai.segments[k].x)**2 + (head.y - ai.segments[k].y)**2);
+                    if (d < (wormWidth + ai.width) * 0.5) {
+                        snake.forEach(seg => spawnMultipliedDeadFood(seg.x, seg.y, wormWidth));
+                        triggerGameOver(); return;
+                    }
+                }
+            }
+        }
+
+        // Tối ưu hóa quét va chạm ăn kẹo trên bản đồ rộng lớn (Giga Culling Check)
+        for (let i = foods.length - 1; i >= 0; i--) {
+            let f = foods[i];
+            if (Math.abs(head.x - f.x) < wormWidth + 120 && Math.abs(head.y - f.y) < wormWidth + 120) {
+                let dist = Math.sqrt((head.x - f.x)**2 + (head.y - f.y)**2);
+                if (dist < wormWidth / 2 + f.radius) {
+                    score += f.score; recalculateWormWidth();
+                    growSnake(f.isSuper ? 25 : f.score * 1.5);
+                    foods.splice(i, 1); if(!f.multiplierLabel) spawnFood();
+                }
+            }
+        }
+
+        camera.x = head.x - (w / 2) / zoomFactor;
+        camera.y = head.y - (h / 2) / zoomFactor;
+        document.getElementById('score-display').innerText = "CÂN NẶNG: " + Math.floor(score).toLocaleString() + " kg";
+    }
+
+    function drawAccessories(ctx, cx, cy, size, rotAngle, outfitType) {
+        if (outfitType === 'none') return;
+        ctx.save(); ctx.translate(cx, cy); ctx.rotate(rotAngle);
+        ctx.textAlign = "center"; ctx.textBaseline = "middle";
+        if (outfitType === 'hat') { ctx.font = `${size * 0.9}px Arial`; ctx.fillText('🤠', 0, -size * 0.4); } 
+        else if (outfitType === 'glasses') { ctx.font = `${size * 0.8}px Arial`; ctx.fillText('🕶️', size * 0.1, -size * 0.05); } 
+        else if (outfitType === 'wings') { ctx.font = `${size * 1.3}px Arial`; ctx.fillText('🕊️', -size * 0.1, size * 0.1); }
+        ctx.restore();
+    }
+
+    function draw() {
+        ctx.fillStyle = '#060b18'; ctx.fillRect(0, 0, w, h);
+        if(!inGame) return;
+
+        ctx.save(); 
+        ctx.scale(zoomFactor, zoomFactor);
+        ctx.translate(-camera.x, -camera.y);
+
+        // Kẻ vạch biên giới đỏ khép kín mốc 12000x12000 khổng lồ
+        ctx.strokeStyle = '#ef4444'; ctx.lineWidth = 16; ctx.strokeRect(0, 0, MAP_WIDTH, MAP_HEIGHT);
+
+        let margin = 200 / zoomFactor;
+        let viewLeft = camera.x - margin; let viewRight = camera.x + (w / zoomFactor) + margin;
+        let viewTop = camera.y - margin; let viewBottom = camera.y + (h / zoomFactor) + margin;
+
+        foods.forEach(f => {
+            if (f.x >= viewLeft && f.x <= viewRight && f.y >= viewTop && f.y <= viewBottom) {
+                if (f.multiplierLabel) {
+                    ctx.save(); ctx.shadowBlur = 15; ctx.shadowColor = f.color; ctx.fillStyle = f.color;
+                    ctx.font = `bold ${Math.max(16, f.radius * 0.7)}px Arial`; ctx.fillText(f.name + f.multiplierLabel, f.x, f.y); ctx.restore();
+                } else { ctx.font = f.isSuper ? "56px Arial" : "26px Arial"; ctx.fillText(f.name, f.x, f.y); }
+            }
+        });
+
+        // Vẽ người chơi trực tuyến từ Cloud Firebase
+        Object.keys(onlinePlayers).forEach((id) => {
+            if (id === playerId) return;
+            let p = onlinePlayers[id]; if (!p.segments) return;
+            for (let i = p.segments.length - 1; i >= 0; i--) {
+                let cell = p.segments[i];
+                if (cell.x >= viewLeft && cell.x <= viewRight && cell.y >= viewTop && cell.y <= viewBottom) {
+                    ctx.fillStyle = i === 0 ? '#ff0055' : p.color; ctx.beginPath();
+                    let s = i === 0 ? p.width * 1.1 : p.width * (1 - (i / p.segments.length) * 0.3);
+                    ctx.arc(cell.x, cell.y, s / 2, 0, Math.PI * 2); ctx.fill();
+                    if(i === 0) drawAccessories(ctx, cell.x, cell.y, s, p.angle, p.outfit);
+                }
+            }
+        });
+
+        // Vẽ AI cục bộ
+        aiSnakes.forEach((ai) => {
+            for (let i = ai.segments.length - 1; i >= 0; i--) {
+                let cell = ai.segments[i];
+                if (cell.x >= viewLeft && cell.x <= viewRight && cell.y >= viewTop && cell.y <= viewBottom) {
+                    if (i % 2 !== 0 && ai.segments.length > 50) continue;
+                    if (ai.weightScore >= 10000 && i === 0) { ctx.save(); ctx.shadowBlur = 20; ctx.shadowColor = ai.color; }
+                    ctx.fillStyle = ai.color; ctx.beginPath();
+                    let s = i === 0 ? ai.width * 1.1 : ai.width * (1 - (i / ai.segments.length) * 0.3);
+                    ctx.arc(cell.x, cell.y, s / 2, 0, Math.PI * 2); ctx.fill();
+                    if (ai.weightScore >= 10000 && i === 0) ctx.restore();
+                    if (i === 0) { ctx.fillStyle = '#fff'; ctx.font = `bold ${Math.max(14, s * 0.2)}px Arial`; ctx.textAlign = "center"; ctx.fillText(ai.nameTag, cell.x, cell.y - s*0.6); }
+                }
+            }
+        });
+
+        // Vẽ Bạn
+        for (let i = snake.length - 1; i >= 0; i--) {
+            if (snake.length > 80 && i > 10 && i % 2 !== 0) continue;
+            let cell = snake[i];
+            if (cell.x >= viewLeft && cell.x <= viewRight && cell.y >= viewTop && cell.y <= viewBottom) {
+                ctx.fillStyle = i === 0 ? '#ffffff' : snakeColor; ctx.beginPath();
+                let size = i === 0 ? wormWidth * 1.1 : wormWidth * (1 - (i / snake.length) * 0.3);
+                ctx.arc(cell.x, cell.y, size / 2, 0, Math.PI * 2); ctx.fill();
+
+                if (i === 0) {
+                    ctx.fillStyle = '#000'; let eyeOffset = size * 0.25;
+                    ctx.beginPath(); ctx.arc(cell.x + Math.cos(angle - 0.5) * eyeOffset, cell.y + Math.sin(angle - 0.5) * eyeOffset, Math.max(2, size*0.05), 0, Math.PI * 2); ctx.fill();
+                    ctx.beginPath(); ctx.arc(cell.x + Math.cos(angle + 0.5) * eyeOffset, cell.y + Math.sin(angle + 0.5) * eyeOffset, Math.max(2, size*0.05), 0, Math.PI * 2); ctx.fill();
+                    drawAccessories(ctx, cell.x, cell.y, size, angle, currentOutfit);
+                }
+            }
+        }
+        ctx.restore();
+    }
+
+    function triggerGameOver() { isGameOver = true; if(playerRef) playerRef.remove(); document.getElementById('banner').style.display = 'block'; }
+    function showTemporaryBanner(txt) {
+        let old = document.getElementById('overlay-banner'); if(old) old.remove();
+        let b = document.createElement('div'); b.id = 'overlay-banner';
+        b.style.position = 'absolute'; b.style.top = '120px'; b.style.left = '50%'; b.style.transform = 'translateX(-50%)';
+        b.style.background = '#00f2fe'; b.style.color = '#000'; b.style.padding = '8px 25px'; b.style.borderRadius = '6px';
+        b.style.fontWeight = 'bold'; b.innerText = txt; document.body.appendChild(b);
+        setTimeout(() => b.remove(), 2000);
+    }
+
+    function loop() { updateLogic(); draw(); if (!isGameOver && inGame) requestAnimationFrame(loop); }
+    window.onload = resize; window.addEventListener("resize", resize);
+</script>
+</body>
+</html>
